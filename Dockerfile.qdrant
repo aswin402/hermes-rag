@@ -1,0 +1,6 @@
+FROM qdrant/qdrant:v1.12.0
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=10 \
+    CMD curl -sf http://localhost:6333/readyz || exit 1

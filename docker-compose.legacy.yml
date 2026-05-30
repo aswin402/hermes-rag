@@ -1,0 +1,104 @@
+services:
+  # ── Vector Database ──────────────────────────────────────
+  qdrant:
+    build:
+      context: .
+      dockerfile: Dockerfile.qdrant
+    container_name: hermes_qdrant
+    ports:
+      - "6333:6333"   # REST API
+      - "6334:6334"   # gRPC
+    volumes:
+      - ./qdrant_storage:/qdrant/storage
+    environment:
+      - QDRANT__SERVICE__GRPC_PORT=6334
+      - QDRANT__SERVICE__MAX_REQUEST_SIZE_MB=32
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:6333/readyz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  # ── Embedding Server (TEI - CPU) ───────────────────────
+  # BGE-M3: best quality + multilingual + hybrid dense/sparse
+  # Runs on CPU. For GPU, change DEVICE to cuda and add GPU resources.
+  tei:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-latest
+    container_name: hermes_tei
+    ports:
+      - "8080:80"
+    volumes:
+      - ./tei_models:/data
+    environment:
+      - MODEL_ID=sentence-transformers/all-MiniLM-L6-v2
+      - DEVICE=cpu
+      - POOLING=mean
+      - MAX_BATCH_NUM_CALLS=10
+      - MAX_BATCH_SIZE=32
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "1"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:80/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 60s   # ~550MB model loads in ~60s
+    restart: unless-stopped
+
+  # ── RAG API Server ───────────────────────────────────────
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: hermes_rag_api
+    ports:
+      - "8001:8000"
+    env_file:
+      - ./.env
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - QDRANT_URL=http://qdrant:6333
+      - TEI_URL=http://tei:80
+      - LLM_PROVIDER=${LLM_PROVIDER:-openrouter}
+      - LLM_MODEL=${LLM_MODEL:-anthropic/claude-3.5-haiku}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_BASE_URL=${LLM_BASE_URL:-https://openrouter.ai/api/v1}
+      - COLLECTION_NAME=hermes_docs
+      - CHUNK_SIZE=512
+      - CHUNK_OVERLAP=64
+      - TOP_K=8
+      - RERANK_TOP_K=3
+      - LOG_LEVEL=INFO
+    depends_on:
+      qdrant:
+        condition: service_started
+      tei:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "2"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+networks:
+  default:
+    name: hermes_rag_net
